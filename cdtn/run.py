@@ -14,11 +14,12 @@ from torch.nn import functional as F
 from .baselines import Baseline
 from .data import Dataset
 from .model import TAMB
+from .intent import Improved, IntentOnly, snapshot_epoch
 from .prepare import BEHAVIORS
 from .ranking import evaluate_days, evaluate_validation, step
 
-BASELINES = ("lightgcn", "tgn", "mbgcn")
-MODELS = ("M0", *BASELINES)
+MODELS = ["popularity","mf","lightgcn","mbgcn","tgn","M0","M1","M2","M3"]
+NEW = ["M4","M5","M6","M7","M8"]
 
 
 def parser():
@@ -26,12 +27,14 @@ def parser():
     p.add_argument("data")
     p.add_argument("out")
     p.add_argument("--resume",action="store_true",help="Keep completed runs and archive incomplete attempts")
-    p.add_argument("--models",nargs="+",choices=MODELS,default=list(MODELS))
+    p.add_argument("--models",nargs="+",choices=MODELS+NEW,default=MODELS)
+    p.add_argument("--update",choices=["epoch","snapshot"],default="epoch")
     p.add_argument("--seeds",type=int,nargs="+",default=[13,42,73])
     p.add_argument("--hours",type=int,choices=[6,12,24],default=24)
     p.add_argument("--dim",type=int,default=32)
     p.add_argument("--layers",type=int,choices=[1,2,3],default=1)
     p.add_argument("--heads",type=int,choices=[1,2,4],default=1)
+    p.add_argument("--length",type=int,choices=[10,20,30],default=10)
     p.add_argument("--epochs",type=int,default=5)
     p.add_argument("--patience",type=int,default=2)
     p.add_argument("--lr",type=float,default=.003)
@@ -39,8 +42,14 @@ def parser():
     p.add_argument("--negatives",type=int,default=1)
     p.add_argument("--weights",type=float,nargs=4,default=[.1,.3,.5,1.])
     p.add_argument("--drop",nargs="+",choices=BEHAVIORS[:3],default=[])
+    p.add_argument("--location",choices=["attention","message","both"],default="attention")
+    p.add_argument("--decay",choices=["auto","none","behavior","personal","context"],default="auto")
+    p.add_argument("--fusion",choices=["attention","fixed","uniform"],default="attention")
     p.add_argument("--device",choices=["cpu","cuda"],default="cpu")
-    for flag in ("frozen", "test"):
+    p.add_argument("--reader",choices=["off","early","separate"],default="off")
+    p.add_argument("--budget",type=int,default=10)
+    p.add_argument("--cross",action="store_true")
+    for flag in ["no-time","no-gru","no-gate","no-state","no-context","shared","frozen","test"]:
         p.add_argument("--"+flag,action="store_true")
     return p
 
@@ -69,11 +78,13 @@ def sample(edges, catalog, generator, negatives):
 
 def train_epoch(model,data,opt,rng):
     cfg = model.cfg
+    if cfg.update=="snapshot":
+        return snapshot_epoch(model,data,opt,rng,sample)
     model.train()
     model.reset()
     opt.zero_grad(set_to_none=True)
     total = n = 0
-    stateful = cfg.model=="tgn" or cfg.model == "M0"
+    stateful = cfg.model=="tgn" or cfg.model.startswith("M")
     seen = torch.zeros(len(model.initial),dtype=torch.bool,device=cfg.device) if stateful else None
     weights = model.initial.new_tensor(cfg.weights)
     windows = getattr(data,"train_days",6)*data.per_day
@@ -122,7 +133,11 @@ def save(path, obj):
 
 
 def build(data,cfg):
-    cls = TAMB if cfg.model == "M0" else Baseline
+    if cfg.model in NEW:
+        if cfg.update!="snapshot":
+            raise ValueError("M4–M8 require --update snapshot")
+        return (IntentOnly if cfg.model=="M4" else Improved)(data,cfg).to(cfg.device)
+    cls = TAMB if cfg.model.startswith("M") else Baseline
     return cls(data,cfg).to(cfg.device)
 
 
@@ -137,12 +152,13 @@ def fit(data,cfg,folder):
     log = []
     best = -1
     checkpoint = folder/"best.pt"
-    for epoch in range(1, cfg.epochs+1):
+    for epoch in range(1, (1 if cfg.model=="popularity" else cfg.epochs)+1):
         before = time.perf_counter()
-        loss = train_epoch(model,data,opt,rng)
+        loss = train_epoch(model,data,opt,rng) if cfg.model!="popularity" else 0
         elapsed = time.perf_counter()-before
         val,queries = evaluate_validation(model,data)
         log.append(dict(epoch=epoch,loss=loss,train_seconds=elapsed,
+                        optimizer=getattr(model,"optim_stats",None),
                         events_per_sec=data.manifest["sample"]["train"]/elapsed if loss else None,
                         validation=val))
         score = val["NDCG@20"]
@@ -168,6 +184,8 @@ def fit(data,cfg,folder):
             if not report["test"]:
                 raise ValueError("No purchase queries in Test")
         report["snapshots"] = model.stats
+        if getattr(model,"reader",None) is not None:
+            report["reader"] = model.reader.stats
     mem = psutil.Process().memory_info()
     report["process_peak_bytes"] = getattr(mem,"peak_wset",None)
     save(folder/"report.json",report)
@@ -198,6 +216,14 @@ def summarize(reports):
 def main(argv=None):
     args = parser().parse_args(argv)
     resume = vars(args).pop("resume")
+    if any(m in NEW for m in args.models) and args.update!="snapshot":
+        raise ValueError("Use --update snapshot with M4–M8")
+    if args.update=="snapshot" and any(not m.startswith("M") for m in args.models):
+        raise ValueError("Snapshot optimizer supports M0–M8")
+    if args.budget<1 or (args.cross and (args.reader=="off" or args.budget<3)):
+        raise ValueError("Cross paths need an active reader and at least 3 edges")
+    if args.reader!="off" and any(not m.startswith("M") for m in args.models):
+        raise ValueError("Select only M0-M3 when using the history reader")
     if (args.dim%args.heads or min(args.dim,args.epochs,args.batch,args.negatives,args.lr,args.patience)<=0
             or min(args.weights)<0 or args.weights[3]<=0 or len(set(args.seeds))!=len(args.seeds)):
         raise ValueError("Invalid dimensions, training parameters or duplicate seeds")
@@ -229,6 +255,8 @@ def execute(args,resume,out):
     for name in args.models:
         for seed in args.seeds:
             cfg = argparse.Namespace(**vars(args),model=name,seed=seed)
+            if name in ("M7","M8"):
+                cfg.location = "both"
             folder = out/f"{name}_{seed}"
             report = folder/"report.json"
             if resume and report.is_file():

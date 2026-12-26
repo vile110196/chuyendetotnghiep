@@ -9,8 +9,8 @@ from cdtn.data import Dataset
 from cdtn.demo import predict
 from cdtn.prepare import DAY, prepare
 from cdtn.ranking import evaluate_days, metrics
-from cdtn.run import MODELS, build, main, parser, sample
-from tools.chuyende import make_fixture
+from cdtn.run import build, main, parser, sample
+from tools.chuyende import SPECIALIZATION_MODELS, make_fixture
 
 
 class ProjectTest(unittest.TestCase):
@@ -68,10 +68,11 @@ class ProjectTest(unittest.TestCase):
 
     def test_four_models_checkpoint_resume_and_demo(self):
         data_path, output = self.root / 'data', self.root / 'runs'
-        args = [str(data_path), str(output), '--dim', '8', '--epochs', '1', '--seeds', '13', '--test']
+        args = [str(data_path), str(output), '--models', *SPECIALIZATION_MODELS,
+                '--dim', '8', '--epochs', '1', '--seeds', '13', '--test']
         main(args)
         main([*args, '--resume'])
-        for model in MODELS:
+        for model in SPECIALIZATION_MODELS:
             with self.subTest(model=model):
                 report_path = output / f'{model}_13' / 'report.json'
                 report = json.loads(report_path.read_text())

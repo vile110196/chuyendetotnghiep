@@ -31,7 +31,6 @@ def run(source, output):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("--source", required=True, help="Directory containing Train Parquet partitions")
-    p.add_argument("--output", required=True)
-    args = p.parse_args()
-    run(args.source, args.output)
+    p.add_argument("--source",default="data/kaggle-cache/datasets/huy2008/dataset-trainvalidationtest/versions/1/taobao_temporal_split/train")
+    p.add_argument("--output",default="outputs/cdtn_snapshots")
+    a=p.parse_args();run(a.source,a.output)

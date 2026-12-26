@@ -50,7 +50,7 @@ Tải `UserBehavior.csv` từ [Alibaba Tianchi](https://tianchi.aliyun.com/datas
 $env:CDTN_CSV = 'data/taobao.csv'
 $env:CDTN_WORK = 'outputs/notebook/taobao_5k'
 $env:CDTN_USERS = '5000'
-$env:CDTN_EPOCHS = '2'
+$env:CDTN_EPOCHS = '5'
 $env:CDTN_SEEDS = '13,42,73'
 & $py -m jupyterlab
 ```
@@ -61,8 +61,10 @@ $env:CDTN_SEEDS = '13,42,73'
 | `CDTN_WORK` | `outputs/notebook/demo` hoặc `outputs/notebook/taobao` | Thư mục đầu ra. Đặt đường dẫn mới khi đổi nguồn, mẫu hoặc cấu hình huấn luyện. |
 | `CDTN_USERS` | `0` với dữ liệu tổng hợp, `5000` với Taobao | Cohort chọn từ Train. `0` giữ toàn bộ, gồm người ngoài Train. Danh mục rất lớn khi dùng toàn nguồn. |
 | `CDTN_ETL` | `duckdb` | Dùng `spark` sau khi cài `requirements-spark.txt`. |
-| `CDTN_EPOCHS` | `1` với dữ liệu tổng hợp, `2` với Taobao | Tối đa epoch mỗi lượt. |
-| `CDTN_SEEDS` | `13` | Các seed cách nhau bằng dấu phẩy. Với `13,42,73`, mỗi mô hình có ba lượt và xuất SD mẫu. |
+| `CDTN_EPOCHS` | `1` với dữ liệu tổng hợp, `5` với Taobao | Tối đa epoch mỗi lượt. |
+| `CDTN_SEEDS` | `13` với dữ liệu tổng hợp, `13,42,73` với Taobao | Các seed cách nhau bằng dấu phẩy. Với ba seed, mỗi mô hình có ba lượt và xuất SD mẫu. |
+
+Cấu hình Taobao mặc định dùng cùng thiết lập vòng đầu 5.000 người của đồ án. Embedding 32 chiều, snapshot 24 giờ, batch 65.536 và patience 2. Notebook chọn bốn mô hình của tuần 1–4.
 
 Với CSV chính thức, có thể chạy kiểm chứng PySpark toàn nguồn và đối chiếu số lần xuất hiện từng bản ghi bằng DuckDB trước khi lấy mẫu. Cần đủ dung lượng chứa CSV và các Parquet trung gian. Trên Windows, Spark ghi Arrow theo lô qua PyArrow nếu thiếu Hadoop writer.
 
@@ -74,18 +76,20 @@ Với CSV chính thức, có thể chạy kiểm chứng PySpark toàn nguồn v
 
 ## 3. Giao thức đánh giá
 
-| Tập | Ngày theo UTC+8 | Mục đích |
-| --- | --- | --- |
-| Train | 25–30/11/2017 | Chọn cohort, tạo mapping và danh mục, học bằng BPR. |
-| Validation | 01/12/2017 | Chọn epoch có NDCG@20 cao nhất. Bằng điểm giữ epoch sớm hơn. |
-| Test | 02–03/12/2017 | Nạp checkpoint đã chọn và chấm từng ngày với trọng số cố định. |
+Lịch Taobao giống lịch trong mã đồ án. Chín ngày phân tích theo UTC+8 bắt đầu ngày 25/11/2017 và kết thúc hết 03/12/2017. Tuần 1–4 là tiến độ của chuyên đề. CSV gốc có 100.150.807 dòng, trong đó 55.576 dòng nằm ngoài cửa sổ này.
+
+| Tập | Ngày theo UTC+8 | Số ngày | Sự kiện toàn nguồn | Mục đích |
+| --- | --- | ---: | ---: | --- |
+| Train | 25–30/11/2017 | 6 | 61.795.767 | Chọn cohort, tạo mapping và danh mục, học bằng BPR. |
+| Validation | 01/12/2017 | 1 | 10.859.436 | Chọn epoch có NDCG@20 cao nhất. Bằng điểm giữ epoch sớm hơn. |
+| Test | 02–03/12/2017 | 2 | 27.440.028 | Nạp checkpoint đã chọn và chấm từng ngày với trọng số cố định. |
 
 Mỗi truy vấn có một người dùng và một ngày. Tập nhãn là các sản phẩm họ mua trong ngày. Danh mục xếp hạng gồm sản phẩm từng xuất hiện trong Train. Đích ngoài danh mục giữ nguyên trong mẫu số và điểm lý tưởng. ID người dùng ngoài mapping Train dùng độ phổ biến từ lịch sử quan sát được. Trong Test, chấm ngày `d` trước rồi mới cập nhật lịch sử cho ngày `d+1`.
 
 ## 4. Mã nguồn và đầu ra
 
 - `cdtn/prepare.py`, `cdtn/verify_full.py`, `cdtn/data.py` xử lý dữ liệu, kiểm tra và tạo snapshot từ Parquet.
-- `cdtn/model.py` giữ các thành phần hoạt động của M0. `cdtn/baselines.py` có ba mô hình đối chiếu.
+- `cdtn/model.py` có kiến trúc gốc của đồ án. `cdtn/baselines.py` cung cấp các đối chứng. Notebook 04 chọn M0, LightGCN, TGN-style và MBGCN rút gọn khi gọi trình huấn luyện.
 - `cdtn/run.py`, `cdtn/ranking.py`, `cdtn/demo.py` huấn luyện, chấm và nạp checkpoint để gợi ý.
 - `tools/chuyende.py` tạo CSV tổng hợp và chia sẻ cấu hình giữa notebook với CLI. `tests/` chứa kiểm thử dữ liệu, BPR, xếp hạng và checkpoint.
 - `outputs/notebook/<chế độ>/prepared/` chứa manifest và ba tập Parquet. `models/` chứa `protocol.json`, `mapping.npz`, `best.pt`, điểm theo mô hình và theo truy vấn. Notebook 04 ghi `comparison.csv` và `demo.json`.
@@ -93,15 +97,15 @@ Mỗi truy vấn có một người dùng và một ngày. Tập nhãn là các 
 ## 5. Kết quả kiểm tra bản chuyên đề
 
 - Cả bốn notebook đã chạy tuần tự trong kernel Jupyter với dữ liệu tổng hợp. Đối chiếu CSV và Parquet có 0 sai khác. Bộ pytest đạt 6 bài và 4 subtest. Demo Top-10 chạy được cho cả hai ca trong và ngoài Train.
-- Chạy lại từ CSV Taobao gốc bằng DuckDB và đúng biên 6/1/2. Mẫu 500 người có 31.409, 5.689 và 14.022 sự kiện. Huấn luyện CPU với một epoch, seed 13 và kích thước embedding 16. Cả bốn mô hình chấm cùng 65 truy vấn Validation và 185 truy vấn Test. Demo M0 nạp được checkpoint mới ở đầu ngày 01/12/2017.
+- Từ CSV Taobao gốc, DuckDB tạo mẫu 500 người có 31.409, 5.689 và 14.022 sự kiện theo lịch 6/1/2. Dùng cùng Parquet để chạy mã đồ án và chuyên đề trên CPU với một epoch, seed 13 và embedding 16 chiều. Mỗi mô hình có 65 truy vấn Validation và 185 truy vấn Test. Hai bản sinh cùng nhãn, bảng xếp hạng Top-20 và chỉ số ở từng truy vấn.
 
 | Mô hình | NDCG@20 Validation | NDCG@20 Test |
 | --- | ---: | ---: |
-| M0 | 0,005952 | 0,002703 |
+| M0 | 0 | 0 |
 | LightGCN | 0 | 0,003414 |
 | TGN-style | 0 | 0 |
 | MBGCN rút gọn | 0,009433 | 0 |
 
 Bảng là kiểm tra vận hành với một seed trên mẫu 500 người. Bảng tham chiếu 5.000 người của đồ án nằm trong [đối chiếu baseline cũ](docs/TUAN_02_DOI_CHIEU.md).
 
-Xem [CHECKLIST.md](CHECKLIST.md) và [kịch bản demo](KICH_BAN_DEMO.md). Mã được tách từ commit [`0394b64` của đồ án TAMB-DGNN](https://github.com/vile110196/-vile110196-doantonnghiep/tree/0394b64464deed270b4a231bf1a77478ef1ff566). Cần huấn luyện lại để tạo checkpoint cho bản chuyên đề, vì kiến trúc lưu tham số đã được thu gọn về M0.
+Xem [CHECKLIST.md](CHECKLIST.md), [kịch bản demo](KICH_BAN_DEMO.md) và [bảng đối chiếu mã nguồn](docs/DOI_CHIEU_SOURCE.md).

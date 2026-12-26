@@ -2,11 +2,15 @@
 
 import argparse
 import csv
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
 
-from cdtn.prepare import DAY, START, prepare
+from cdtn.prepare import DAY, SPLITS, START, VALID, prepare
+
+
+SPECIALIZATION_MODELS = ('M0', 'lightgcn', 'tgn', 'mbgcn')
 
 
 def make_fixture(path):
@@ -39,8 +43,8 @@ def profile():
     raw = os.getenv('CDTN_CSV')
     work = Path(os.getenv('CDTN_WORK', f'outputs/notebook/{"taobao" if raw else "demo"}')).resolve()
     users = int(os.getenv('CDTN_USERS', '5000' if raw else '0'))
-    seeds = [int(seed) for seed in os.getenv('CDTN_SEEDS', '13').split(',')]
-    epochs = int(os.getenv('CDTN_EPOCHS', '2' if raw else '1'))
+    seeds = [int(seed) for seed in os.getenv('CDTN_SEEDS', '13,42,73' if raw else '13').split(',')]
+    epochs = int(os.getenv('CDTN_EPOCHS', '5' if raw else '1'))
     if users < 0 or epochs < 1 or len(set(seeds)) != len(seeds):
         raise ValueError('CDTN_USERS, CDTN_EPOCHS or CDTN_SEEDS is invalid')
     return {
@@ -67,8 +71,6 @@ def prepare_profile(settings):
         prepare(raw, data, settings['users'], engine, strict=not settings['synthetic'])
     if not manifest.is_file():
         raise ValueError(f'Incomplete ETL output. Use a new CDTN_WORK: {data}')
-    from hashlib import file_digest
-
     saved = json.loads(manifest.read_text(encoding='utf-8'))
     with raw.open('rb') as stream:
         digest = file_digest(stream, 'sha256').hexdigest()
@@ -78,12 +80,46 @@ def prepare_profile(settings):
     return saved
 
 
+def verify_fixture(settings):
+    """Check duplicate counts for the small local fixture prepared with DuckDB."""
+    import duckdb
+
+    if not settings['synthetic'] or settings['users']:
+        raise ValueError('Use the full synthetic fixture for this check')
+    columns = ('user_id', 'item_id', 'category_id', 'behavior', 'timestamp')
+    fields = ', '.join(columns)
+    mismatch = 0
+    with duckdb.connect() as db:
+        schema = dict.fromkeys(columns, 'BIGINT')
+        schema['behavior'] = 'VARCHAR'
+        db.read_csv(str(settings['csv']), columns=schema, header=False, delimiter=',').create_view('raw')
+        for name, (lo, hi) in SPLITS.items():
+            path = settings['data'] / name / 'part_0000.parquet'
+            db.read_parquet(str(path)).create_view('exported', replace=True)
+            delta = db.execute(f'''
+                SELECT coalesce(sum(abs(balance)), 0) FROM (
+                    SELECT {fields}, sum(sign) AS balance FROM (
+                        SELECT {fields}, 1 AS sign FROM raw
+                        WHERE {VALID} AND timestamp >= ? AND timestamp < ?
+                        UNION ALL
+                        SELECT {fields}, -1 AS sign FROM exported
+                    ) GROUP BY ALL
+                )
+            ''', [START + lo * DAY, START + hi * DAY]).fetchall()[0][0]
+            mismatch += delta
+    if mismatch:
+        raise ValueError(f'Fixture CSV/Parquet mismatch: {mismatch}')
+    result = {'multiplicity_difference': mismatch, 'profile': 'synthetic'}
+    (settings['work'] / 'etl_audit.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+    return result
+
+
 def evaluate_profile(settings):
     from cdtn.run import main
 
     data, out = settings['data'], settings['models']
-    main([str(data), str(out), '--epochs', str(settings['epochs']), '--seeds',
-          *map(str, settings['seeds']), '--dim', '8' if settings['synthetic'] else '16',
+    main([str(data), str(out), '--models', *SPECIALIZATION_MODELS, '--epochs', str(settings['epochs']), '--seeds',
+          *map(str, settings['seeds']), '--dim', '8' if settings['synthetic'] else '32',
           '--batch', '65536', '--test', *(['--resume'] if out.exists() else [])])
     return json.loads((out / 'summary.json').read_text(encoding='utf-8'))
 

@@ -1,4 +1,4 @@
-"""LightGCN, MBGCN rút gọn và TGN-style cho dự đoán theo ngày."""
+"""Causal prefix baselines. MBGCN and TGN are simplified research controls."""
 import torch
 from torch import nn
 from torch.nn.utils.rnn import pack_padded_sequence
@@ -44,7 +44,7 @@ class Baseline(nn.Module):
         return total/(self.cfg.layers+1)
 
     def advance(self, edges, start, end):
-        if not len(edges):
+        if self.cfg.model in ("mf","popularity") or not len(edges):
             return
         if self.cfg.model == "tgn":
             self.events(edges)
@@ -80,8 +80,10 @@ class Baseline(nn.Module):
         pos = torch.arange(len(nodes),device=nodes.device)-offsets[group]
         prev = torch.where(pos==0,self.last[nodes],ts.roll(1).float())
         phi = self.time((torch.where(prev<0,0,ts-prev)/3600).log1p())
+        if self.cfg.no_time:
+            phi = phi*0
         beh = self.behavior(b.repeat(2))
-        msg = torch.cat([self.initial[src],beh],1)
+        msg = torch.cat([self.initial[src],beh*0 if self.cfg.shared else beh],1)
         avg = msg.new_zeros(len(nodes),msg.size(1)).index_add_(0,inv,msg)/counts[:,None]
         features = torch.cat([avg,phi],1)
         # Group similar lengths to bound padding for popular items.

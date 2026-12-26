@@ -13,8 +13,8 @@ from .prepare import START, DAY, SPLITS, VALID
 def verify(raw, root, out):
     started = time.perf_counter()
     manifest = json.loads((root/"manifest.json").read_text())
-    if manifest["users"] or manifest["engine"] not in ("spark", "duckdb"):
-        raise ValueError("Expected full CSV export produced by Spark or DuckDB")
+    if manifest["users"] or manifest["engine"]!="spark":
+        raise ValueError("Expected full Spark export")
     with raw.open("rb") as stream:
         if hashlib.file_digest(stream,"sha256").hexdigest()!=manifest["sha256"]:
             raise ValueError("Different input")

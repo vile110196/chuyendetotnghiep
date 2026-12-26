@@ -71,20 +71,33 @@ def recommend(model,data,requests,history_day,counts=None):
     pop = counts.pop.float().to(device)
     freq,deep = counts.freq,counts.deep
     results = []
-    popular = (stable_top(pop[None], max(KS))[0].tolist()
-               if any(u < 0 for _, u in requests) else None)
-    size = max(1, min(model.cfg.batch, 2000000 // len(data.items)))
-    if any(u >= 0 for _, u in requests):
-        users, items = model.vectors()
-    for a in range(0, len(requests), size):
-        batch = requests[a:a + size]
-        warm = [(pos, u) for pos, (_, u) in enumerate(batch) if u >= 0]
-        top = [popular] * len(batch)
-        if warm:
-            ids = torch.tensor([u for _, u in warm], device=device)
-            predictions = stable_top((users[ids] * model.q[3]) @ items.T, max(KS)).cpu().tolist()
-            for (pos, _), prediction in zip(warm, predictions, strict=True):
-                top[pos] = prediction
+    lists = model.top_lists(pop,requests,max(KS)) if hasattr(model,"top_lists") else None
+    if lists is not None or model.cfg.model=="popularity":
+        scorer = None
+    elif hasattr(model,"ranking"):
+        scorer = model.ranking(pop)
+    else:
+        users,items = model.vectors()
+        def scorer(ids):
+            return (users[ids]*model.q[3]) @ items.T
+    popular = (stable_top(pop[None],max(KS))[0].tolist()
+               if lists is None and (model.cfg.model=="popularity" or any(u<0 for _,u in requests))
+               else None)
+    size = max(1,min(model.cfg.batch,2000000//len(data.items)))
+    for a in range(0,len(requests),size):
+        batch = requests[a:a+size]
+        if lists is not None:
+            top = lists[a:a+size]
+        elif model.cfg.model == "popularity":
+            top = [popular]*len(batch)
+        else:
+            warm = [(pos,u) for pos,(_,u) in enumerate(batch) if u>=0]
+            top = [popular]*len(batch)
+            if warm:
+                ids = torch.tensor([u for _,u in warm],device=device)
+                predictions = stable_top(scorer(ids),max(KS)).cpu().tolist()
+                for (pos,_),prediction in zip(warm,predictions,strict=True):
+                    top[pos] = prediction
         for (raw,u),ranked in zip(batch,top):
             group = "cold" if u<0 else "sparse" if freq[u]<10 else "active"
             behavior = "cold" if u<0 else "pv_only" if not deep[u] else "mixed"
